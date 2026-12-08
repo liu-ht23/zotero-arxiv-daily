@@ -2,29 +2,55 @@ name: Send emails daily
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 6 * * *' # 1 h after arXiv rebuilds its RSS (00:00 US Eastern); a late GitHub start still reads the same day's feed
+    - cron: '0 6 * * *'  # 1 h after arXiv rebuilds its RSS (00:00 US Eastern); a late start still reads the same day's feed
+    - cron: '0 15 * * *' # catch-up: does nothing if today's email already went out (marker below)
+
+# Never two runs at once: the catch-up waits for the first and then sees its marker.
+concurrency:
+  group: send-emails-daily
+  cancel-in-progress: false
 
 jobs:
   calculate-and-send:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
+      # One email per arXiv day (US Eastern date). A manual dispatch always runs.
+      - name: Already sent today?
+        id: day
+        run: echo "date=$(TZ=America/New_York date +%F)" >> "$GITHUB_OUTPUT"
+      - name: Look up sent marker
+        id: sent
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/email-sent
+          key: email-sent-${{ steps.day.outputs.date }}
+          lookup-only: true
+      - name: Skip (already sent)
+        if: steps.sent.outputs.cache-hit == 'true' && github.event_name == 'schedule'
+        run: echo "Email for ${{ steps.day.outputs.date }} already sent; nothing to do."
+
       - name: Checkout
+        if: ${{ !(steps.sent.outputs.cache-hit == 'true' && github.event_name == 'schedule') }}
         uses: actions/checkout@v6
         with:
           repository: ${{ vars.REPOSITORY }}
           ref: ${{ vars.REF }}
 
       - name: Setup uv
+        if: ${{ !(steps.sent.outputs.cache-hit == 'true' && github.event_name == 'schedule') }}
         uses: astral-sh/setup-uv@v7
 
       # Local LLM on the runner (2026-11-23): llama.cpp CPU build + Qwen3.5-4B Q4_K_M, OpenAI-compatible
       # server on 127.0.0.1:8080; no external LLM API or key needed. Pinned versions, model cached across runs.
       - name: Cache local model
+        if: ${{ !(steps.sent.outputs.cache-hit == 'true' && github.event_name == 'schedule') }}
         uses: actions/cache@v4
         with:
           path: ~/models
           key: qwen3.5-4b-q4km-v1
       - name: Start local llama-server
+        if: ${{ !(steps.sent.outputs.cache-hit == 'true' && github.event_name == 'schedule') }}
         env:
           LLAMA_TAG: b12649
           MODEL_URL: https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
@@ -45,6 +71,8 @@ jobs:
           echo "$OUT" | grep -q "<think>" && { echo "thinking not disabled"; exit 1; } || true
 
       - name: Run script
+        id: run
+        if: ${{ !(steps.sent.outputs.cache-hit == 'true' && github.event_name == 'schedule') }}
         env:
           ZOTERO_ID: ${{ secrets.ZOTERO_ID }}
           ZOTERO_KEY: ${{ secrets.ZOTERO_KEY }}
@@ -62,7 +90,19 @@ jobs:
           printf "%b\n" "$CUSTOM_CONFIG" > config/custom.yaml
           echo "Use custom config: "
           cat config/custom.yaml
-          uv run src/zotero_arxiv_daily/main.py
+          # CPU-runner tuning lives here (CUSTOM_CONFIG overwrites custom.yaml): prompt eval dominates, so
+          # shorter prompts; a wall-clock budget keeps the run under the 6 h job limit; weekday empty-feed refetch.
+          set -o pipefail
+          uv run src/zotero_arxiv_daily/main.py             llm.generation_kwargs.max_tokens=256             llm.tldr_prompt_tokens=1500 llm.affiliation_prompt_tokens=800             executor.llm_time_budget_minutes=300             source.arxiv.empty_feed_retries=6 source.arxiv.empty_feed_wait_seconds=600             2>&1 | tee /tmp/run.log
+          if grep -q "Email sent successfully" /tmp/run.log; then echo sent > /tmp/email-sent; echo "sent=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Save sent marker
+        if: steps.run.outputs.sent == 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: /tmp/email-sent
+          key: email-sent-${{ steps.day.outputs.date }}
 
       - name: llama-server log (tail)
         if: always()

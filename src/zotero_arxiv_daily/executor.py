@@ -5,6 +5,7 @@ from .utils import glob_match
 from .retriever import get_retriever_cls
 from .protocol import CorpusPaper
 import random
+import time
 from datetime import datetime
 from .reranker import get_reranker_cls
 from .construct_email import render_email
@@ -91,6 +92,9 @@ class Executor:
 
     
     def run(self):
+        # Wall-clock budget for the whole run (retrieval + LLM); the GitHub runner kills a job at 6 h.
+        budget_min = self.config.executor.get("llm_time_budget_minutes")
+        deadline = time.monotonic() + float(budget_min) * 60 if budget_min else None
         corpus = self.fetch_zotero_corpus()
         corpus = self.filter_corpus(corpus)
         if len(corpus) == 0:
@@ -112,7 +116,15 @@ class Executor:
             reranked_papers = self.reranker.rerank(all_papers, corpus)
             reranked_papers = reranked_papers[:self.config.executor.max_paper_num]
             logger.info("Generating TLDR and affiliations...")
-            for p in tqdm(reranked_papers):
+            for i, p in enumerate(tqdm(reranked_papers)):
+                if deadline is not None and time.monotonic() > deadline:
+                    logger.warning(
+                        f"Time budget of {budget_min} min used up after {i}/{len(reranked_papers)} papers; "
+                        "the remaining papers use their abstract as TLDR"
+                    )
+                    for rest in reranked_papers[i:]:
+                        rest.tldr = rest.abstract
+                    break
                 p.generate_tldr(self.openai_client, self.config.llm)
                 p.generate_affiliations(self.openai_client, self.config.llm)
         elif not self.config.executor.send_empty:

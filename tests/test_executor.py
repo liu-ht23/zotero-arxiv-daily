@@ -281,3 +281,54 @@ def test_run_no_papers_send_empty_true(config, monkeypatch):
     assert len(sent) == 1, "Email should be sent even with no papers when send_empty=true"
     _, _, body = sent[0]
     assert "text/html" in body
+
+
+def _budget_executor(config, monkeypatch, papers, sent):
+    import zotero_arxiv_daily.executor as ex
+    from types import SimpleNamespace
+
+    executor = Executor.__new__(Executor)
+    executor.config = config
+    executor.openai_client = None
+    executor.fetch_zotero_corpus = lambda: ["corpus"]
+    executor.filter_corpus = lambda c: c
+    executor.retrievers = {"arxiv": SimpleNamespace(retrieve_papers=lambda: list(papers))}
+    executor.reranker = SimpleNamespace(rerank=lambda ps, corpus: ps)
+    monkeypatch.setattr(ex, "render_email", lambda ps: sent.__setitem__("n", len(ps)) or "html")
+    monkeypatch.setattr(ex, "send_email", lambda cfg, content: None)
+    return executor
+
+
+def test_time_budget_falls_back_to_abstract(config, monkeypatch):
+    """Once the wall-clock budget is used up, remaining papers keep their abstract and no LLM call is made."""
+    import zotero_arxiv_daily.executor as ex
+    from tests.canned_responses import make_sample_paper
+
+    papers = [make_sample_paper(title=f"p{i}", abstract=f"abstract {i}") for i in range(5)]
+    calls = []
+    for p in papers:
+        monkeypatch.setattr(p, "generate_tldr", lambda *a, _p=p: calls.append(_p.title), raising=False)
+        monkeypatch.setattr(p, "generate_affiliations", lambda *a: None, raising=False)
+    clock = iter([0.0] + [0.0, 0.0, 10_000.0] + [10_000.0] * 10)
+    monkeypatch.setattr(ex.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(config.executor, "llm_time_budget_minutes", 1)
+    sent = {}
+    _budget_executor(config, monkeypatch, papers, sent).run()
+    assert calls == ["p0", "p1"]
+    assert [p.tldr for p in papers[2:]] == ["abstract 2", "abstract 3", "abstract 4"]
+    assert sent["n"] == 5
+
+
+def test_no_budget_processes_all(config, monkeypatch):
+    """Negative control: budget null (upstream default) calls the LLM for every paper."""
+    from tests.canned_responses import make_sample_paper
+
+    papers = [make_sample_paper(title=f"p{i}") for i in range(4)]
+    calls = []
+    for p in papers:
+        monkeypatch.setattr(p, "generate_tldr", lambda *a, _p=p: calls.append(_p.title), raising=False)
+        monkeypatch.setattr(p, "generate_affiliations", lambda *a: None, raising=False)
+    monkeypatch.setattr(config.executor, "llm_time_budget_minutes", None)
+    sent = {}
+    _budget_executor(config, monkeypatch, papers, sent).run()
+    assert len(calls) == 4 and sent["n"] == 4
