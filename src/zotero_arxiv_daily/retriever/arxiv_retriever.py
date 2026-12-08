@@ -4,7 +4,7 @@ from arxiv import Result as ArxivResult
 from ..protocol import Paper
 from ..utils import extract_markdown_from_pdf, extract_tex_code_from_tar
 import calendar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import multiprocessing
 import os
 from queue import Empty
@@ -32,6 +32,18 @@ ARXIV_HEADER_PATTERN = re.compile(
     r"^(?:arxiv:\s*\S+(?:\s+\[[^\]]*\])?)?\s*(?:announce\s+type:\s*[\w-]+)?\s*(?:abstract:\s*)?",
     flags=re.IGNORECASE,
 )
+
+
+def _is_announcement_day(now: datetime | None = None) -> bool:
+    """arXiv rebuilds its RSS at midnight US Eastern and only Mon-Fri feeds carry new papers."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+
+        eastern = now.astimezone(ZoneInfo("America/New_York"))
+    except Exception:  # no tz database: EST is close enough for a weekday check
+        eastern = now.astimezone(timezone(timedelta(hours=-5)))
+    return eastern.weekday() < 5
 
 
 def _download_file(url: str, path: str) -> None:
@@ -254,6 +266,28 @@ class ArxivRetriever(BaseRetriever):
             raise RuntimeError(
                 f"Failed to fetch valid arxiv RSS feed from {rss_url} after {retry_num} attempts "
                 f"(status={status}, bozo_exception={bozo_exc})"
+            )
+
+        # A valid but empty feed on a day arXiv announces means the feed was not rebuilt yet (or arXiv
+        # served an empty one): wait and re-fetch instead of silently sending nothing.
+        empty_retries = int(self.config.source.arxiv.get("empty_feed_retries", 0) or 0)
+        empty_wait = float(self.config.source.arxiv.get("empty_feed_wait_seconds", 600) or 600)
+        for attempt in range(empty_retries):
+            if feed.entries or not _is_announcement_day():
+                break
+            logger.warning(
+                f"arxiv RSS feed is empty on an announcement day (feed updated={feed.feed.get('updated')!r}); "
+                f"re-fetching in {empty_wait:.0f}s ({attempt + 1}/{empty_retries})"
+            )
+            sleep(empty_wait)
+            feed = feedparser.parse(rss_url)
+        logger.info(
+            f"arxiv RSS {rss_url}: {len(feed.entries)} entries, feed updated={feed.feed.get('updated')!r}"
+        )
+        if empty_retries and not feed.entries and _is_announcement_day():
+            raise RuntimeError(
+                f"arxiv RSS feed still empty after {empty_retries} re-fetches on an announcement day; "
+                "check https://rss.arxiv.org/atom/<categories> and the arXiv holiday schedule"
             )
 
         allowed_announce_types = {"new", "cross"} if include_cross_list else {"new"}

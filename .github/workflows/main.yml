@@ -2,7 +2,7 @@ name: Send emails daily
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 22 * * *'
+    - cron: '0 6 * * *' # 1 h after arXiv rebuilds its RSS (00:00 US Eastern); a late GitHub start still reads the same day's feed
 
 jobs:
   calculate-and-send:

@@ -209,3 +209,36 @@ def test_affiliations_retry_recovers(llm_params):
     result = make_sample_paper().generate_affiliations(client, llm_params)
     assert result == ["Tsinghua University"]
     assert calls["n"] == 2  # exactly one retry
+
+
+def _capture_client(seen):
+    from types import SimpleNamespace
+
+    def create(**kwargs):
+        seen.append(kwargs["messages"][-1]["content"])
+        msg = SimpleNamespace(content="['Uni A']")
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+
+def test_tldr_prompt_tokens_configurable(llm_params):
+    import tiktoken
+
+    enc = tiktoken.encoding_for_model("gpt-4o")
+    paper = make_sample_paper(full_text="word " * 10000)
+    seen_default, seen_short = [], []
+    paper.generate_tldr(_capture_client(seen_default), llm_params)
+    paper.generate_tldr(_capture_client(seen_short), {**llm_params, "tldr_prompt_tokens": 1500})
+    assert len(enc.encode(seen_default[0])) == 4000  # upstream default unchanged (negative control)
+    assert len(enc.encode(seen_short[0])) <= 1500
+
+
+def test_affiliation_prompt_tokens_configurable(llm_params):
+    import tiktoken
+
+    enc = tiktoken.encoding_for_model("gpt-4o")
+    paper = make_sample_paper(full_text="word " * 10000)
+    seen = []
+    paper.generate_affiliations(_capture_client(seen), {**llm_params, "affiliation_prompt_tokens": 800})
+    assert seen and len(enc.encode(seen[0])) <= 800

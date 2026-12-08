@@ -252,3 +252,53 @@ def test_retrieve_raw_papers_retries_on_http_failure(config, mock_feedparser, mo
     assert len(calls) == 2
     assert len(raw) > 0
 
+
+
+def _empty_feed():
+    return feedparser.FeedParserDict(
+        feed=feedparser.FeedParserDict(title="cs.AI updates on arXiv.org", updated="x"), entries=[], status=200, bozo=False
+    )
+
+
+def test_announcement_day():
+    from datetime import datetime, timezone
+
+    assert arxiv_retriever._is_announcement_day(datetime(2026, 12, 8, 7, 28, tzinfo=timezone.utc))  # Tue
+    assert not arxiv_retriever._is_announcement_day(datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc))  # Sun
+    # Mon 03:11 UTC is still Sunday in US Eastern: the feed is legitimately empty
+    assert not arxiv_retriever._is_announcement_day(datetime(2026, 12, 7, 3, 11, tzinfo=timezone.utc))
+
+
+def test_empty_feed_refetched_on_announcement_day(config, mock_feedparser, monkeypatch):
+    monkeypatch.setattr(arxiv_retriever, "sleep", lambda _: None)
+    monkeypatch.setattr(arxiv_retriever, "_is_announcement_day", lambda now=None: True)
+    monkeypatch.setattr(config.source.arxiv, "empty_feed_retries", 3)
+    calls = []
+
+    def parse(url):
+        calls.append(url)
+        return _empty_feed() if len(calls) < 3 else mock_feedparser
+
+    monkeypatch.setattr(arxiv_retriever.feedparser, "parse", parse)
+    raw = ArxivRetriever(config)._retrieve_raw_papers()
+    assert len(calls) == 3 and len(raw) > 0
+
+
+def test_empty_feed_fails_loudly_after_retries(config, monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(arxiv_retriever, "sleep", lambda _: None)
+    monkeypatch.setattr(arxiv_retriever, "_is_announcement_day", lambda now=None: True)
+    monkeypatch.setattr(config.source.arxiv, "empty_feed_retries", 2)
+    monkeypatch.setattr(arxiv_retriever.feedparser, "parse", lambda url: _empty_feed())
+    with pytest.raises(RuntimeError, match="still empty"):
+        ArxivRetriever(config)._retrieve_raw_papers()
+
+
+def test_empty_feed_on_weekend_is_not_an_error(config, monkeypatch):
+    monkeypatch.setattr(arxiv_retriever, "sleep", lambda _: None)
+    monkeypatch.setattr(arxiv_retriever, "_is_announcement_day", lambda now=None: False)
+    monkeypatch.setattr(config.source.arxiv, "empty_feed_retries", 2)
+    calls = []
+    monkeypatch.setattr(arxiv_retriever.feedparser, "parse", lambda url: calls.append(url) or _empty_feed())
+    assert ArxivRetriever(config)._retrieve_raw_papers() == [] and len(calls) == 1

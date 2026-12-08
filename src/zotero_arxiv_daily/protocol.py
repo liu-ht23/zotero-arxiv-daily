@@ -101,7 +101,7 @@ class Paper:
         # use gpt-4o tokenizer for estimation
         enc = tiktoken.encoding_for_model("gpt-4o")
         prompt_tokens = enc.encode(prompt)
-        prompt_tokens = prompt_tokens[:4000]  # truncate to 4000 tokens
+        prompt_tokens = prompt_tokens[: int(llm_params.get('tldr_prompt_tokens', 4000))]  # CPU-only local LLMs need a shorter prompt
         prompt = enc.decode(prompt_tokens)
         
         tldr = _request_llm(
@@ -134,7 +134,7 @@ class Paper:
             # use gpt-4o tokenizer for estimation
             enc = tiktoken.encoding_for_model("gpt-4o")
             prompt_tokens = enc.encode(prompt)
-            prompt_tokens = prompt_tokens[:2000]  # truncate to 2000 tokens
+            prompt_tokens = prompt_tokens[: int(llm_params.get('affiliation_prompt_tokens', 2000))]  # affiliations sit on page 1
             prompt = enc.decode(prompt_tokens)
             affiliations = _request_llm(
                 openai_client,

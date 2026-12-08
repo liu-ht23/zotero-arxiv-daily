@@ -8,6 +8,8 @@ source:
   arxiv:
     category: null # The categories of target arxiv papers. Find the abbr of your research area from [here](https://arxiv.org/category_taxonomy). Example: ["cs.AI","cs.CV","cs.LG","cs.CL"]
     include_cross_list: false # Whether to include arXiv cross-list papers in subscribed categories. Example: true
+    empty_feed_retries: 0 # Re-fetches when the RSS feed is empty on a weekday (US Eastern). 0 = off. Example: 6
+    empty_feed_wait_seconds: 600 # Wait between those re-fetches.
   biorxiv:
     category: null # The categories of target biorxiv papers. Find categories from [here](https://www.biorxiv.org/). Example: ["biochemistry","animal behavior and cognition"]
   medrxiv:
@@ -32,6 +34,8 @@ llm:
     max_tokens: 16384
     model: ???
   language: English # Preferred language for the TL;DR. Example: English
+  tldr_prompt_tokens: 4000 # Prompt truncation (gpt-4o tokens) for the TL;DR call. Lower it for slow local LLMs.
+  affiliation_prompt_tokens: 2000 # Prompt truncation for the affiliation call.
 
 reranker:
   local:

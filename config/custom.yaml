@@ -17,10 +17,15 @@ llm:
   api_mode: chat_completion
   generation_kwargs:
     model: gpt-4o-mini
+    max_tokens: 256 # one-sentence TLDR / short list; caps a runaway generation on the CPU runner
+  tldr_prompt_tokens: 1500 # CPU runner: prompt eval dominates (4000+2000 tokens took 120-280 s/paper vs the 6 h job limit)
+  affiliation_prompt_tokens: 800
 
 source:
   arxiv:
     category: ["cs.AI","cs.CV","cs.LG","cs.CL"]
+    empty_feed_retries: 6 # empty feed on a weekday: re-fetch every 10 min for 1 h, then fail the run loudly
+    empty_feed_wait_seconds: 600
 
 executor:
   debug: ${oc.env:DEBUG,null}
